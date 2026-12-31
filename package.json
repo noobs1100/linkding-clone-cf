@@ -4,9 +4,10 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build.js",
-    "dev": "node scripts/build.js && wrangler dev --local",
-    "deploy": "node scripts/build.js && wrangler deploy",
-    "test": "node scripts/build.js && node --test tests/*.test.js"
+    "dev": "node scripts/build.js && node scripts/wrangler.js dev --local",
+    "deploy": "node scripts/build.js && node scripts/wrangler.js deploy",
+    "test": "node scripts/build.js && node --test tests/*.test.js",
+    "wrangler": "node scripts/wrangler.js"
   },
   "dependencies": {
     "@floating-ui/dom": "^1.8.1",
@@ -22,5 +23,6 @@
     "playwright": "^1.66.1",
     "prettier": "^3.10.3",
     "wrangler": "^4.177.0"
-  }
+  },
+  "license": "MIT"
 }

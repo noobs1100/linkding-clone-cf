@@ -24,8 +24,8 @@ writeFileSync(
 );
 try {
   execFileSync(
-    "node_modules/.bin/wrangler",
-    ["d1", "execute", "DB", mode, "--yes", "--file", path + ".sql"],
+    process.execPath,
+    ["scripts/wrangler.js", "d1", "execute", "DB", mode, "--yes", "--file", path + ".sql"],
     { stdio: "inherit" },
   );
   console.log("Login saved to " + path + ".txt");
