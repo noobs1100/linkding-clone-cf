@@ -91,7 +91,10 @@ export async function metadata(c, url) {
 }
 export async function picture(c, id, kind) {
   const b = await c
-    .stmt("SELECT url,preview,shared FROM bookmarks WHERE id=?", id)
+    .stmt(`SELECT url,preview,shared,EXISTS(
+      SELECT 1 FROM picture_misses m WHERE m.bookmark=b.id AND m.kind=?
+      AND m.url=b.url AND m.retry_after>unixepoch()
+    ) AS missing FROM bookmarks b WHERE id=?`, kind, id)
     .first();
   if (
     !b ||
@@ -103,6 +106,11 @@ export async function picture(c, id, kind) {
       ))
   )
     return new Response(null, { status: 404 });
+  const miss = () => new Response(null, {
+    status: 404,
+    headers: {"Cache-Control": "private, max-age=900", Vary: "Cookie, Authorization"},
+  });
+  if (b.missing) return miss();
   let target = kind === "favicon" ? webURL("/favicon.ico", b.url) : b.preview;
   if (!target && kind === "preview") {
     target = (await metadata(c, b.url)).preview_image;
@@ -126,9 +134,16 @@ export async function picture(c, id, kind) {
         headers: {
           "content-type": type,
           "cache-control": "private, max-age=86400",
+          vary: "Cookie, Authorization",
           "content-security-policy": "default-src 'none'; sandbox",
         },
       });
+    await res?.body?.cancel();
   } catch {}
-  return new Response(null, { status: 404 });
+  await c.stmt(`INSERT OR REPLACE INTO picture_misses(bookmark,kind,url,retry_after)
+    SELECT id,?,url,unixepoch()+3600 FROM bookmarks WHERE id=? AND url=?`,
+    kind,id,b.url).run();
+  if (kind === "preview" && target)
+    await c.stmt("UPDATE bookmarks SET preview=NULL WHERE id=? AND preview=?", id,target).run();
+  return miss();
 }

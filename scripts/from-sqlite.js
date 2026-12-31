@@ -30,9 +30,10 @@ for (const [k, v] of Object.entries(defaults)) {
         ? JSON.parse(profile[k])
         : profile[k];
 }
-prefs.enable_public_sharing = false;
-prefs.enable_automatic_html_snapshots = false;
-prefs.items_per_page = Math.min(100, Math.max(10, prefs.items_per_page));
+if (!Number.isSafeInteger(prefs.items_per_page) || prefs.items_per_page < 10)
+  throw Error("Invalid source page size");
+if (prefs.enable_sharing && prefs.enable_public_sharing)
+  console.warn("Public sharing is enabled in this profile. Shared bookmarks will be public.");
 const quote = (v) => {
   if (v == null) return "NULL";
   if (typeof v === "number") return String(v);
@@ -96,6 +97,9 @@ for (const b of bookmarks) {
       archive,
     ],
   );
+  insert("bookmark_legacy","bookmark,date_accessed,website_title,website_description,favicon_file,preview_image_file,url_normalized,original_url",[
+    b.id,b.date_accessed,b.website_title,b.website_description,b.favicon_file,b.preview_image_file,b.url_normalized,b.url
+  ]);
 }
 const tags = read("SELECT * FROM bookmarks_tag WHERE owner_id=?");
 const slugs = new Set();
@@ -127,8 +131,8 @@ for (const b of bundles)
       b.any_tags,
       b.all_tags,
       b.excluded_tags,
-      b.filter_unread,
-      b.filter_shared,
+      b.filter_unread ?? "off",
+      b.filter_shared ?? "off",
       b.order,
       date(b.date_created),
       date(b.date_modified),
@@ -163,5 +167,5 @@ source.close();
 mkdirSync(".local", { recursive: true, mode: 0o700 });
 writeFileSync(".local/import.sql", sql.join("\n"), { mode: 0o600, flag: "wx" });
 console.log(
-  `Prepared ${bookmarks.length} bookmarks, ${tags.length} tags, ${bundles.length} bundles and profile in .local/import.sql. Public access disabled. ${assets} file assets excluded.`,
+  `Prepared ${bookmarks.length} bookmarks, ${tags.length} tags, ${bundles.length} bundles and profile in .local/import.sql. Sharing and snapshot preferences preserved. ${assets} file assets excluded.`,
 );

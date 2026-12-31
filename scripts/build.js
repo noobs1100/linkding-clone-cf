@@ -25,6 +25,7 @@ await build({
   entryPoints: {
     bundle: "upstream/frontend/index.js",
     transfer: "src/transfer.js",
+    "password-form": "src/password-form.js",
   },
   bundle: true,
   minify: true,

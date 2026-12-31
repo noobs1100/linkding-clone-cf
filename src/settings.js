@@ -117,7 +117,7 @@ export async function settings(c) {
         await stmt("DELETE FROM tokens WHERE id=?", data.token_id).run();
         ctx.api_success_message = "API token deleted.";
       } else if (path.endsWith("/rotate-feed")) {
-        await stmt("UPDATE owner SET feed_key=?", random(24)).run();
+        await stmt("UPDATE owner SET feed_key=?", random(20)).run();
         return redirect("/settings/integrations");
       } else missing();
     }
@@ -145,7 +145,7 @@ export async function settings(c) {
         profile[k] = data[k];
       else if (typeof v === "number" && data[k] !== undefined)
         profile[k] = Math.min(
-          k === "items_per_page" ? 100 : 50,
+          k === "items_per_page" ? Number.MAX_SAFE_INTEGER : 50,
           Math.max(k === "items_per_page" ? 10 : 1, parseInt(data[k]) || v),
         );
       else if (!choices[k] && typeof v === "string")

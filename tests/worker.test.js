@@ -1,6 +1,6 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { build } from "esbuild";
@@ -9,7 +9,7 @@ import { webURL } from "../src/web.js";
 const token = randomBytes(20).toString("hex");
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const origin = "https://test.invalid";
-let mf, db;
+let mf, db, fetches = 0;
 before(async () => {
   const { outputFiles } = await build({
     entryPoints: ["src/index.js"],
@@ -20,14 +20,18 @@ before(async () => {
   mf = new Miniflare(
     convertV4MiniflareOptions({
       modules: true,
+      outboundService(request) {
+        fetches++;
+        return new Response("<html><body>No image</body></html>", {headers: {"Content-Type":"text/html"}});
+      },
       script: outputFiles[0].text,
       d1Databases: ["DB"],
       compatibilityDate: "2026-06-01",
     }),
   );
   db = await mf.getD1Database("DB");
-  await db.exec(
-    readFileSync("migrations/0001.sql", "utf8")
+  for (const file of readdirSync("migrations").sort()) await db.exec(
+    readFileSync("migrations/" + file, "utf8").replace(/^--.*$/gm, "")
       .replace(/\n/g, " ")
       .replaceAll(";", ";\n"),
   );
@@ -122,7 +126,7 @@ test("upstream HTML round trip, sharing opt-in, dates, Unicode, archived and ide
   assert.equal(b.description, "First line\nSecond line");
   assert.equal(b.shared, true);
   assert.deepEqual(b.tag_names, ["India"]);
-  assert.equal(b.date_added, "2020-01-01T01:02:03.000000Z");
+  assert.equal(b.date_added, "2020-01-01T01:02:03Z");
   assert.equal(
     (await (await request("/api/bookmarks/shared/")).json()).count,
     0,
@@ -260,6 +264,47 @@ test("health contract and mixed-validity import report", async () => {
   assert.equal(failed[0].index, 1);
   assert.equal((await api("bookmarks/?q=Keep")).count, 1);
 });
+test("Linkding sync dates, duplicate edits, and Wayback fallback", async () => {
+  const url = "https://sync.example.org/item";
+  const data = {url, date_added:"2023-01-01T00:00:00Z", date_modified:"2024-01-01T00:00:00.000123Z"};
+  const b = await api("bookmarks/?disable_scraping","POST",data,201);
+  assert.equal(b.date_added,data.date_added);
+  assert.equal(b.date_modified,data.date_modified);
+  assert.equal(b.web_archive_snapshot_url, "https://web.archive.org/web/20230101000000/"+url);
+  const path="bookmarks/"+b.id+"/";
+  const updated = await api(path,"PUT",{...data,date_added:"2022-01-01T00:00:00Z"});
+  assert.equal(updated.date_added,"2022-01-01T00:00:00Z");
+  assert.notEqual(updated.date_modified,data.date_modified);
+  const duplicate=await api("bookmarks/?disable_scraping","POST",data,201);
+  assert.equal(duplicate.date_added,updated.date_added);
+  assert.notEqual(duplicate.date_modified,data.date_modified);
+  await db.prepare("UPDATE bookmarks SET archive_url=? WHERE id=?").bind("https://archive.example.org/",b.id).run();
+  assert.equal((await api(path)).web_archive_snapshot_url,"https://archive.example.org/");
+  await api(path,"DELETE",undefined,204);
+});
+test("picture misses respect authorization, expire and invalidate on URL change",async()=>{
+  const b=await api("bookmarks/?disable_scraping","POST",{url:"https://noimage.example.org/"},201);
+  const path="/static/preview/"+b.id;
+  const pic=()=>request(path,{headers:{cookie}});
+  const before=fetches;
+  assert.equal((await request(path)).status,404);
+  assert.equal(fetches,before);
+  const miss=await pic();
+  assert.equal(miss.status,404);
+  assert.match(miss.headers.get("Cache-Control"),/private, max-age=/);
+  assert.equal((await pic()).status,404);
+  assert.equal(fetches,before+1);
+  await db.prepare("UPDATE picture_misses SET retry_after=0 WHERE bookmark=?").bind(b.id).run();
+  await pic();
+  assert.equal(fetches,before+2);
+  await api("bookmarks/"+b.id+"/","PATCH",{url:"https://other.example.org/"});
+  await pic();
+  assert.equal(fetches,before+3);
+  for(let i=0;i<2;i++) await request("/static/favicon/"+b.id,{headers:{cookie}});
+  assert.equal(fetches,before+4);
+  await api("bookmarks/"+b.id+"/","DELETE",undefined,204);
+  assert.equal((await db.prepare("select count(*) n from picture_misses").first()).n,0);
+});
 test("revoked tokens and logged-out sessions cannot read the library", async () => {
   const tokenId = (
     await db.prepare("SELECT id FROM tokens WHERE name='test'").first()
@@ -300,4 +345,74 @@ test("legacy feed URLs and microsecond sync boundaries", async () => {
     timestamp("2025-08-01T00:00:00.1Z"),
     "2025-08-01T00:00:00.100000Z",
   );
+});
+test("browser-derived keys, change password, invalidate sessions, reject stored verifier as credential",async()=>{
+  const {passwordKey,verifier}=await import("../src/password.js");
+  const salt=randomBytes(16).toString("hex"), newSalt=randomBytes(16).toString("hex");
+  const key=await passwordKey("original phrase",salt);
+  const next=await passwordKey("different password",newSalt);
+  const stored=await verifier(key);
+  await db.prepare("UPDATE owner SET salt=?, verifier=?").bind(salt,stored).run();
+  const login=(proof)=>post("/login/",new URLSearchParams({username:"test",proof}));
+  assert.equal((await login(stored.slice(3))).status,422);
+  assert.equal((await login("")).status,422);
+  const session=await login(key);
+  assert.equal(session.status,303);
+  const cookie=session.headers.get("set-cookie").split(";")[0];
+  const change=(old)=>request("/change-password/",{method:"POST",headers:{cookie,origin},body:new URLSearchParams({proof:old,new_proof:next,new_salt:newSalt})});
+  assert.equal((await change(next)).status,422);
+  assert.equal((await change(key)).status,303);
+  assert.equal((await request("/api/bookmarks/",{headers:{cookie}})).status,401);
+  assert.equal((await login(key)).status,422);
+  assert.equal((await login(next)).status,303);
+});
+test("login rate limit holds under parallel attempts and resets on success",async()=>{
+  const {passwordKey,verifier}=await import("../src/password.js");
+  const salt=randomBytes(16).toString("hex"), key=await passwordKey("rate phrase",salt);
+  await db.prepare("UPDATE owner SET salt=?, verifier=?").bind(salt,await verifier(key)).run();
+  const attempt=(ip,proof)=>request("/login/",{method:"POST",headers:{origin,"cf-connecting-ip":ip},body:new URLSearchParams({username:"test",proof})});
+  const burst=await Promise.all(Array.from({length:15},()=>attempt("203.0.113.7","0".repeat(64))));
+  const statuses=burst.map((r)=>r.status);
+  assert.equal(statuses.filter((s)=>s===422).length,10);
+  assert.equal(statuses.filter((s)=>s===429).length,5);
+  assert.equal((await attempt("203.0.113.7",key)).status,429);
+  assert.equal((await attempt("203.0.113.8","0".repeat(64))).status,422);
+  assert.equal((await attempt("203.0.113.8",key)).status,303);
+  assert.equal((await db.prepare("SELECT count(*) n FROM attempts WHERE failed>0 AND expires>unixepoch() AND ip=?").bind(hash("203.0.113.8")).first()).n,0);
+});
+test("old-format verifier: login and password change with the original form fields",async()=>{
+  const {passwordKey}=await import("../src/password.js");
+  const salt=randomBytes(16).toString("hex");
+  await db.prepare("UPDATE owner SET salt=?, verifier=?").bind(salt,await passwordKey("legacy password",salt,100000)).run();
+  const page=await (await request("/login/")).text();
+  assert.ok(!page.includes("data-password-salt"));
+  const login=(password)=>post("/login/",new URLSearchParams({username:"test",password}));
+  assert.equal((await login("wrong password")).status,422);
+  const session=await login("legacy password");
+  assert.equal(session.status,303);
+  const cookie=session.headers.get("set-cookie").split(";")[0];
+  const change=(fields)=>request("/change-password/",{method:"POST",headers:{cookie,origin},body:new URLSearchParams(fields)});
+  assert.equal((await change({old_password:"legacy password",new_password1:"short",new_password2:"short"})).status,422);
+  assert.equal((await change({old_password:"legacy password",new_password1:"a new legacy pass",new_password2:"a new legacy pass"})).status,303);
+  assert.equal((await login("legacy password")).status,422);
+  assert.equal((await login("a new legacy pass")).status,303);
+});
+test("a password change that loses a race is refused with 409 and changes nothing",async()=>{
+  const {passwordKey,verifier}=await import("../src/password.js");
+  const salt=randomBytes(16).toString("hex"), key=await passwordKey("race phrase",salt);
+  await db.prepare("UPDATE owner SET salt=?, verifier=?").bind(salt,await verifier(key)).run();
+  const session=await post("/login/",new URLSearchParams({username:"test",proof:key}));
+  const cookie=session.headers.get("set-cookie").split(";")[0];
+  // Simulate another request committing a new password after this one read the owner row.
+  const winner=await verifier("f".repeat(64));
+  await db.exec(`CREATE TRIGGER race AFTER INSERT ON attempts BEGIN UPDATE owner SET verifier='${winner}'; END;`);
+  try{
+    const newSalt=randomBytes(16).toString("hex");
+    const res=await request("/change-password/",{method:"POST",headers:{cookie,origin,"cf-connecting-ip":"198.51.100.9"},
+      body:new URLSearchParams({proof:key,new_salt:newSalt,new_proof:await passwordKey("loser",newSalt)})});
+    assert.equal(res.status,409);
+    assert.match(await res.text(),/just changed/);
+  }finally{ await db.exec("DROP TRIGGER race;"); }
+  const owner=await db.prepare("SELECT salt,verifier FROM owner").first();
+  assert.deepEqual(owner,{salt,verifier:winner});
 });

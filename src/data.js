@@ -27,6 +27,7 @@ export function serialize(c, b) {
     preview_image_url: c.profile.enable_preview_images
       ? image("preview")
       : null,
+    // Linkding 1.47 BookmarkSerializer uses this Wayback lookup as a fallback.
     web_archive_snapshot_url:
       archive_url ||
       "https://web.archive.org/web/" +
@@ -139,7 +140,8 @@ export function saveStatements(c, data, id, importing = false) {
     date(data.date_added, "date_added"),
     date(data.date_modified, "date_modified"),
   ];
-  const update = `url=excluded.url,title=excluded.title,description=excluded.description,notes=excluded.notes,unread=excluded.unread,shared=excluded.shared,date_modified=excluded.date_modified`;
+  // Linkding accepts dates on creation, but a duplicate POST is an edit.
+  const update = `title=excluded.title,description=excluded.description,notes=excluded.notes,unread=excluded.unread,shared=excluded.shared,date_modified=${importing ? "excluded.date_modified" : "?"}`;
   const main = id
     ? c.stmt(
         `UPDATE bookmarks SET preview=CASE WHEN url=? THEN preview END,url=?,normalized=?,title=?,description=?,notes=?,is_archived=?,unread=?,shared=?,date_added=?,date_modified=? WHERE id=?`,
@@ -149,8 +151,9 @@ export function saveStatements(c, data, id, importing = false) {
       )
     : c.stmt(
         `INSERT INTO bookmarks(url,normalized,title,description,notes,is_archived,unread,shared,date_added,date_modified)
- VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(normalized) DO UPDATE SET ${update}${importing ? ",is_archived=excluded.is_archived,date_added=excluded.date_added" : ""}`,
+ VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(normalized) DO UPDATE SET ${update}${importing ? ",url=excluded.url,is_archived=excluded.is_archived,date_added=excluded.date_added" : ""}`,
         ...params,
+        ...(importing ? [] : [now()]),
       );
   const ops = [
     main,

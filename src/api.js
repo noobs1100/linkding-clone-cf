@@ -44,6 +44,19 @@ export async function input(c) {
   if (form.has("tag_names")) data.tag_names = form.getAll("tag_names");
   return data;
 }
+// Django REST Framework drops exactly-zero microseconds on the wire.
+// Keep fixed-width timestamps in storage for indexed range comparisons.
+function apiRecord(row) {
+  if (!row) return row;
+  for (const key of ["date_added", "date_modified", "date_created"])
+    if (typeof row[key] === "string") row[key] = row[key].replace(/\.000000Z$/, "Z");
+  return row;
+}
+function response(data, status) {
+  if (data.results) data.results.forEach(apiRecord);
+  if (data.bookmark) apiRecord(data.bookmark);
+  return json(apiRecord(data), status);
+}
 export async function api(c) {
   const { path, q, stmt, db, profile } = c;
   const limit = Math.min(
@@ -59,7 +72,7 @@ export async function api(c) {
       else url.searchParams.delete("offset");
       return url.href;
     }
-    return json({
+    return response({
       count,
       next: offset + limit < count ? link(offset + limit) : null,
       previous: offset ? link(Math.max(0, offset - limit)) : null,
@@ -86,7 +99,7 @@ export async function api(c) {
   }
   if (path === "/api") {
     method(c, "GET");
-    return json({});
+    return response({});
   }
   if (path === "/api/user/profile") {
     method(c, "GET");
@@ -103,7 +116,7 @@ export async function api(c) {
       "permanent_notes",
       "search_preferences",
     ];
-    return json({
+    return response({
       ...Object.fromEntries(fields.map((k) => [k, profile[k]])),
       version: "1.47.0",
     });
@@ -114,7 +127,7 @@ export async function api(c) {
       existing(c, q.url),
       metadata(c, q.url || ""),
     ]);
-    return json({
+    return response({
       bookmark,
       metadata: meta,
       auto_tags: autoTags(profile.auto_tagging_rules, q.url),
@@ -124,7 +137,7 @@ export async function api(c) {
     method(c, "POST");
     const { file, url } = await input(c);
     if (!file || !url)
-      return json(
+      return response(
         { error: "Both 'url' and 'file' parameters are required." },
         400,
       );
@@ -133,7 +146,7 @@ export async function api(c) {
     const b =
       (await existing(c, url)) || (await save(c, { url }, null, true, true));
     await upload(c, b.id, file, true);
-    return json({ message: "Snapshot uploaded successfully." }, 201);
+    return response({ message: "Snapshot uploaded successfully." }, 201);
   }
   const assets = path.match(
     /^\/api\/bookmarks\/(\d+)\/assets(?:\/(upload|\d+)(\/download)?)?$/,
@@ -145,7 +158,7 @@ export async function api(c) {
     );
     if (key === "upload") {
       method(c, "POST");
-      return json(await upload(c, bookmark, (await input(c)).file), 201);
+      return response(await upload(c, bookmark, (await input(c)).file), 201);
     }
     if (action) {
       method(c, "GET");
@@ -168,7 +181,7 @@ export async function api(c) {
         bookmark,
       ).first(),
     );
-    if (c.method === "GET") return json(a);
+    if (c.method === "GET") return response(a);
     await stmt("DELETE FROM assets WHERE id=?", key).run();
     return noContent();
   }
@@ -176,7 +189,7 @@ export async function api(c) {
   if (bookmarks) {
     method(c, "GET", ...(bookmarks[1] ? [] : ["POST"]));
     if (c.method === "POST")
-      return json(
+      return response(
         await save(c, await input(c), null, !("disable_scraping" in q)),
         201,
       );
@@ -206,7 +219,7 @@ export async function api(c) {
       return noContent();
     }
     method(c, "GET", "PATCH", "PUT", "DELETE");
-    if (c.method === "GET") return json(await one(c, id));
+    if (c.method === "GET") return response(await one(c, id));
     if (c.method === "DELETE") {
       required(
         await stmt("DELETE FROM bookmarks WHERE id=? RETURNING id", id).first(),
@@ -216,7 +229,7 @@ export async function api(c) {
     const data = await input(c);
     if (c.method === "PUT" && !data.url)
       invalid("url", "This field is required.");
-    return json(await save(c, data, id));
+    return response(await save(c, data, id));
   }
   const resource = path.match(/^\/api\/(tags|bundles)(?:\/(\d+))?$/);
   if (resource) {
@@ -228,7 +241,7 @@ export async function api(c) {
       if (c.method === "GET")
         return paginate(cols, "FROM " + table, [], isTag ? "id" : '"order",id');
       const data = await input(c);
-      if (!isTag) return json(await saveBundle(c, data), 201);
+      if (!isTag) return response(await saveBundle(c, data), 201);
       const name = tagName(data.name);
       await stmt(
         "INSERT OR IGNORE INTO tags(name,slug,date_added) VALUES(?,?,?)",
@@ -236,7 +249,7 @@ export async function api(c) {
         name.toLowerCase(),
         now(),
       ).run();
-      return json(
+      return response(
         await stmt(
           "SELECT " + cols + " FROM tags WHERE slug=?",
           name.toLowerCase(),
@@ -251,13 +264,13 @@ export async function api(c) {
         id,
       ).first(),
     );
-    if (c.method === "GET") return json(obj);
+    if (c.method === "GET") return response(obj);
     if (c.method === "DELETE") {
       if (isTag) await stmt("DELETE FROM tags WHERE id=?", id).run();
       else await reorder(c, id);
       return noContent();
     }
-    return json(await saveBundle(c, await input(c), id));
+    return response(await saveBundle(c, await input(c), id));
   }
   missing();
 }

@@ -1,40 +1,21 @@
 import { redirect, method, safePath, json, now } from "./common.js";
 import { defaults, form } from "./html.js";
 const bytes = (s) => new TextEncoder().encode(s);
-const hex = (b) =>
-  Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join(
-    "",
-  );
+import {hex, passwordKey, verifier} from "./password.js";
 export const random = (n = 32) =>
   hex(crypto.getRandomValues(new Uint8Array(n)));
 export const digest = async (s) =>
   hex(await crypto.subtle.digest("SHA-256", bytes(s)));
-async function derive(password, salt) {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    bytes(password),
-    "PBKDF2",
-    false,
-    ["deriveBits"],
-  );
-  return hex(
-    await crypto.subtle.deriveBits(
-      {
-        name: "PBKDF2",
-        hash: "SHA-256",
-        salt: bytes(salt),
-        iterations: 100000,
-      },
-      key,
-      256,
-    ),
-  );
+const isKey = (key) => typeof key === "string" && /^[0-9a-f]{64}$/.test(key);
+async function valid(user, data, login) {
+  // Existing installs keep their original POST format until upgraded.
+  const v2 = user.verifier.startsWith("v2:");
+  if (v2 && !isKey(data.proof)) return false;
+  const candidate = v2 ? await verifier(data.proof)
+    : await passwordKey(String((login ? data.password : data.old_password) || ""), user.salt, 100000);
+  return candidate.length === user.verifier.length && crypto.subtle.timingSafeEqual(
+    bytes(user.verifier),bytes(candidate));
 }
-const valid = async (user, password) =>
-  crypto.subtle.timingSafeEqual(
-    bytes(user.verifier),
-    bytes(await derive(password, user.salt)),
-  );
 export async function identify(c) {
   const { req, stmt } = c;
   const header =
@@ -86,31 +67,36 @@ export async function authPage(c) {
   const template = login
     ? "registration/login"
     : "registration/password_change_form";
+  const user = await stmt("SELECT username,salt,verifier FROM owner").first();
+  const v2 = user.verifier.startsWith("v2:");
+  const page = (vars, status) => render(template,{...vars,password_salt: v2 ? user.salt : ""},status);
   if (c.method === "GET")
     return login && c.auth
       ? redirect("/bookmarks")
-      : render(template, { form: form(), next: safePath(c.q.next) });
+      : page({ form: form(), next: safePath(c.q.next) });
   const data = Object.fromEntries(await req.formData());
   const ip = await digest(req.headers.get("cf-connecting-ip") || "local");
-  const [user, rate] = await Promise.all([
-    stmt("SELECT username,salt,verifier FROM owner").first(),
-    stmt(
-      "SELECT failed FROM attempts WHERE ip=? AND expires>unixepoch()",
-      ip,
-    ).first(),
-  ]);
-  if (rate?.failed >= 10)
+  // Count the attempt before checking it, so parallel requests cannot all
+  // pass the limit. A successful attempt clears the counter below.
+  const rate = await stmt(
+    "INSERT INTO attempts VALUES(?,1,unixepoch()+900) ON CONFLICT(ip) DO UPDATE SET failed=CASE WHEN expires<=unixepoch() THEN 1 ELSE failed+1 END,expires=unixepoch()+900 RETURNING failed",
+    ip,
+  ).first();
+  if (rate.failed > 10)
     throw json({ detail: "Too many attempts. Try again in 15 minutes." }, 429);
+  if (v2 && !data.proof && (data.password || data.old_password))
+    return page(
+      {
+        next: safePath(data.next),
+        form: form({}, { old_password: "Turn on JavaScript to sign in or change your password." }),
+      },
+      422,
+    );
   if (
-    !(await valid(user, String(login ? data.password : data.old_password))) ||
+    !(await valid(user, data,login)) ||
     (login && data.username !== user.username)
   ) {
-    await stmt(
-      "INSERT INTO attempts VALUES(?,1,unixepoch()+900) ON CONFLICT(ip) DO UPDATE SET failed=CASE WHEN expires<=unixepoch() THEN 1 ELSE failed+1 END,expires=unixepoch()+900",
-      ip,
-    ).run();
-    return render(
-      template,
+    return page(
       {
         next: safePath(data.next),
         form: form({}, { old_password: "Incorrect password." }),
@@ -120,16 +106,18 @@ export async function authPage(c) {
   }
   const session = random();
   const ops = [
+    // Abort the transaction if a concurrent password change won the race.
+    stmt("INSERT INTO owner(id,username,salt,verifier,feed_key) SELECT 0,'','','','' WHERE NOT EXISTS (SELECT 1 FROM owner WHERE verifier=?)",user.verifier),
     stmt("DELETE FROM attempts WHERE ip=? OR expires<=unixepoch()", ip),
     stmt("DELETE FROM sessions WHERE expires<=unixepoch()"),
   ];
   if (!login) {
     if (
-      data.new_password1 !== data.new_password2 ||
-      String(data.new_password1 || "").length < 12
+      v2 ? (!isKey(data.new_proof) || !/^[a-f0-9]{32}$/.test(data.new_salt) || data.new_salt===user.salt)
+      : (data.new_password1 !== data.new_password2 ||
+      String(data.new_password1 || "").length < 12)
     )
-      return render(
-        template,
+      return page(
         {
           form: form(
             {},
@@ -141,12 +129,12 @@ export async function authPage(c) {
         },
         422,
       );
-    const salt = random(16);
+    const salt = v2 ? data.new_salt : random(16);
     ops.push(
       stmt(
         "UPDATE owner SET salt=?,verifier=?",
         salt,
-        await derive(data.new_password1, salt),
+        v2 ? await verifier(data.new_proof) : await passwordKey(data.new_password1,salt,100000),
       ),
       stmt("DELETE FROM sessions"),
     );
@@ -157,7 +145,19 @@ export async function authPage(c) {
       await digest(session),
     ),
   );
-  await db.batch(ops);
+  try {
+    await db.batch(ops);
+  } catch (e) {
+    const now = await stmt("SELECT verifier FROM owner").first();
+    if (now?.verifier === user.verifier) throw e;
+    return page(
+      {
+        next: safePath(data.next),
+        form: form({}, { old_password: "The password was just changed. Please try again." }),
+      },
+      409,
+    );
+  }
   return redirect(
     login ? safePath(data.next) : "/password-change-done/",
     cookie(session, 1209600),

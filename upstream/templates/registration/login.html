@@ -9,8 +9,9 @@
       <h1 id="main-heading">Login</h1>
     </div>
     {% if not disable_login %}
-      <form method="post" action="{% url 'login' %}">
+      <form {% if password_salt %}data-password-salt="{{ password_salt }}" data-turbo="false"{% endif %} method="post" action="{% url 'login' %}">
         {% csrf_token %}
+        {% if password_salt %}<noscript><p class="form-input-hint is-error">Turn on JavaScript to sign in or change your password. Your browser protects the password before sending it.</p></noscript>{% endif %}
         {% if form.errors %}
           <p class="form-input-hint is-error">Your username and password didn't match. Please try again.</p>
         {% endif %}

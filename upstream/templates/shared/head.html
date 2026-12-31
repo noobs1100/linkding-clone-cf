@@ -55,6 +55,7 @@
   <meta name="turbo-cache-control" content="no-preview">
   {% if not request.global_settings.enable_link_prefetch %}<meta name="turbo-prefetch" content="false">{% endif %}
   {% if rss_feed_url %}<link rel="alternate" type="application/rss+xml" href="{{ rss_feed_url }}" />{% endif %}
+  <script src="/static/password-form.js" defer></script>
   <script src="/static/transfer.js" defer></script>
   <script src="{% static "bundle.js" %}?v={{ app_version }}"></script>
   {% if debug %}
