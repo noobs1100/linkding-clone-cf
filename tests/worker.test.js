@@ -122,7 +122,7 @@ test("upstream HTML round trip, sharing opt-in, dates, Unicode, archived and ide
   assert.equal(b.description, "First line\nSecond line");
   assert.equal(b.shared, true);
   assert.deepEqual(b.tag_names, ["India"]);
-  assert.equal(b.date_added, "2020-01-01T01:02:03.000Z");
+  assert.equal(b.date_added, "2020-01-01T01:02:03.000000Z");
   assert.equal(
     (await (await request("/api/bookmarks/shared/")).json()).count,
     0,
@@ -278,5 +278,26 @@ test("revoked tokens and logged-out sessions cannot read the library", async () 
   assert.equal(
     (await request("/api/bookmarks/", { headers: { cookie } })).status,
     401,
+  );
+});
+
+test("legacy feed URLs and microsecond sync boundaries", async () => {
+  await db.prepare("UPDATE owner SET feed_key=?").bind("f".repeat(40)).run();
+  assert.equal(
+    (await request("/feeds/" + "f".repeat(40) + "/all")).status,
+    200,
+  );
+  assert.equal(
+    (await request("/feeds/" + "f".repeat(48) + "/all")).status,
+    404,
+  );
+  const { timestamp } = await import("../src/common.js");
+  assert.equal(
+    timestamp("2025-08-01T03:00:00.123456+03:00"),
+    "2025-08-01T00:00:00.123456Z",
+  );
+  assert.equal(
+    timestamp("2025-08-01T00:00:00.1Z"),
+    "2025-08-01T00:00:00.100000Z",
   );
 });

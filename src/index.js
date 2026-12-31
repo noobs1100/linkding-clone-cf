@@ -32,7 +32,7 @@ function render(c, name, vars = {}, status = 200) {
 }
 async function feed(c) {
   const match = c.path.match(
-    /^\/feeds\/(?:([a-f0-9]{48})\/)?(all|unread|shared)$/,
+    /^\/feeds\/(?:([a-f0-9]{40}(?:[a-f0-9]{8})?)\/)?(all|unread|shared)$/,
   );
   if (!match || (!match[1] && match[2] !== "shared")) missing();
   c.auth = !!match[1];

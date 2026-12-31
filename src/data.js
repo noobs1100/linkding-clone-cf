@@ -1,5 +1,6 @@
 import {
   now,
+  timestamp,
   invalid,
   checkUrl,
   normalize,
@@ -104,7 +105,7 @@ function date(s, key) {
   if (s === undefined) return now();
   if (typeof s !== "string" || !Number.isFinite(Date.parse(s)))
     invalid(key, "Datetime has wrong format.");
-  return new Date(s).toISOString();
+  return timestamp(s);
 }
 export function insertTags(c, pairs) {
   return c.stmt(

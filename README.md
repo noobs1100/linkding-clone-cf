@@ -8,7 +8,7 @@ The Worker renders the original templates compiled to JavaScript at build time. 
 
 ## Start using this installation
 
-The deployed Worker is named `linkding-cf`. The initial account is in the private, Git-ignored file `.local/remote.txt` in the checkout used for deployment. Its two lines are the username and password. Change the password in **Settings → General → Change password** and store the new password in a password manager. The file contains only the original generated login. Changing the password invalidates existing browser sessions. API tokens have their own lifecycle.
+The deployed Worker is named `linkding-cf` and serves [link.imkp.fyi](https://link.imkp.fyi). Use the username and password from the original installation. Sign in again after migration. Existing API tokens and private RSS URLs were carried over. Changing the password in **Settings → General → Change password** invalidates existing browser sessions. API tokens have their own lifecycle.
 
 ### Move bookmarks in either direction
 
@@ -21,14 +21,14 @@ The Netscape format carries URLs, titles, descriptions, Linkding notes, tags, un
 
 ### Keep IDs and preferences from SQLite
 
-This is an alternative to the initial HTML import. Start with an initialized but empty destination. The converter reads a **consistent SQLite backup** from Linkding 1.47 in read-only mode. For older schemas, use HTML or upgrade a separate copy with upstream Linkding first. For PostgreSQL use the HTML and API paths.
+This is an alternative to the initial HTML import. Start with an initialized but empty destination. The converter reads a **consistent SQLite backup** from Linkding 1.45 or 1.47 in read-only mode. For other schemas, use HTML or upgrade a separate copy with upstream Linkding first. For PostgreSQL use the HTML and API paths.
 
 ```sh
 node scripts/from-sqlite.js /path/to/db.sqlite3 SOURCE_USERNAME
 bunx wrangler d1 execute DB --remote --file .local/import.sql
 ```
 
-The first command creates a private SQL file for review. The second writes to the configured destination. Do not accidentally target a different account. The SQL contains private URLs, notes and preferences. Remove the file securely after use. An initial constraint check rejects nonempty bookmark, tag, bundle or token tables. It does not replace the destination login or feed key. The converter preserves bookmark, bundle and tag IDs, timestamps to milliseconds, assignments, saved searches and supported profile fields. It disables public access and automatic snapshots initially. It reports excluded asset counts. Conflicting normalized URLs or tags and oversized SQL statements stop conversion.
+The first command creates a private SQL file for review. The second writes to the configured destination. Do not accidentally target a different account. The SQL contains private URLs, notes and preferences. Remove the file securely after use. An initial constraint check rejects nonempty bookmark, tag, bundle or token tables. The destination login stays unchanged. Add `--feed` to preserve the source private feed key, which makes the generated SQL file a live credential. The converter preserves bookmark, bundle and tag IDs, timestamps to microseconds, assignments, saved searches and supported profile fields. It disables public access and automatic snapshots initially. It reports excluded asset counts. Conflicting normalized URLs or tags and oversized SQL statements stop conversion.
 
 Add `--tokens` to the **converter** command only if existing clients should keep their API credentials. It converts source keys to token digests. Anyone with an old key can then access the new account. Otherwise, create fresh keys under **Settings → Integrations → Create API token**. Use the origin, for example `https://links.example.com`, as the server URL without `/api`. The API supports both `Authorization: Token …` and `Authorization: Bearer …`.
 
@@ -45,7 +45,7 @@ The first command previews the copy. The second adds missing tags, bundles and f
 
 ## Domain and deployment
 
-The active binding in [wrangler.jsonc](wrangler.jsonc) is for this instance. To attach an unused hostname from a zone in the same account, add the following top-level property with your hostname, then run `bun run deploy`.
+The binding and custom domain in [wrangler.jsonc](wrangler.jsonc) belong to this instance. To use a different hostname, replace the existing route with a hostname you control, then run `bun run deploy`. Choose a hostname with no conflicting records unless you intend to replace the existing origin.
 
 ```json
 "routes": [{ "pattern": "links.example.com", "custom_domain": true }]
@@ -66,7 +66,7 @@ bun run dev --port 8799
 
 Open `http://127.0.0.1:8799` and use `.local/local.txt`. Run initialization once per fresh database. An optional `LD_USER` environment variable sets the initial username. Only a salted verifier goes into D1. No public sign-up or first-visitor initialization is exposed.
 
-For a **separate new deployment**, authenticate Wrangler, create a fresh database with `bunx wrangler d1 create YOUR_NAME`, and replace the Worker name, database name and database ID in the configuration. Do not reuse this installation's binding. Run `bunx wrangler d1 migrations apply DB --remote` and `node scripts/init.js --remote` in a fresh checkout, then `bun run deploy`. For subsequent releases back up first, apply new migrations, run the tests and deploy. Never rerun initialization as an upgrade.
+For a **separate new deployment**, authenticate Wrangler, create a fresh database with `bunx wrangler d1 create YOUR_NAME`, and remove the existing routes and replace the Worker name, database name and database ID in the configuration. Do not reuse this installation's binding. Run `bunx wrangler d1 migrations apply DB --remote` and `node scripts/init.js --remote` in a fresh checkout, then `bun run deploy`. For subsequent releases back up first, apply new migrations, run the tests and deploy. Fresh installations write the initial login to `.local/remote.txt` in the deployment checkout. Store the login securely and change it after setup. Never rerun initialization as an upgrade.
 
 For a full D1 backup use `bunx wrangler d1 export DB --remote --output .local/backup.sql`. Treat the backup as sensitive, including the owner verifier, feed key and file contents. Keep an independent copy and confirm a restore in a separate, empty database before relying on it.
 

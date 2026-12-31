@@ -1,4 +1,4 @@
-import { splitTags, json } from "./common.js";
+import { timestamp, splitTags, json } from "./common.js";
 const syntax = () => {
   throw json({ detail: "Invalid search query." }, 400);
 };
@@ -84,7 +84,7 @@ export function filter(c, mode, q, bundle) {
   for (const field of ["modified", "added"]) {
     const date = q[field + "_since"];
     if (date && Number.isFinite(Date.parse(date)))
-      where.push("b.date_" + field + ">" + bind(new Date(date).toISOString()));
+      where.push("b.date_" + field + ">" + bind(timestamp(date)));
   }
   for (const field of ["unread", "shared"])
     for (const state of [q[field], bundle?.["filter_" + field]]) {

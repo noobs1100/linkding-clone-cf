@@ -1,4 +1,14 @@
-export const now = () => new Date().toISOString();
+// Django serializes six fractional digits. Keep them for incremental sync and
+// use a fixed width so indexed comparisons on D1 text columns are chronological.
+export function timestamp(value) {
+  const iso = new Date(value).toISOString();
+  const fraction =
+    typeof value === "string" &&
+    value.match(/\.(\d{1,6})(?:Z|[+-]\d{2}:?\d{2})?$/i);
+  const digits = fraction ? fraction[1] : iso.slice(20, 23);
+  return iso.slice(0, 20) + digits.padEnd(6, "0") + "Z";
+}
+export const now = () => timestamp(Date.now());
 export const json = (body, status = 200) => Response.json(body, { status });
 export const redirect = (path, headers = {}) =>
   new Response(null, { status: 303, headers: { Location: path, ...headers } });

@@ -1,15 +1,15 @@
-// Offline converter for a single user from a Linkding 1.47 SQLite backup.
+// Offline converter for a single user from a Linkding 1.45 or 1.47 SQLite backup.
 // Generate an inspectable, private D1 import. Never mutate the source DB.
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { normalize, checkUrl } from "../src/common.js";
+import { normalize, checkUrl, timestamp } from "../src/common.js";
 import { defaults, choices } from "../src/html.js";
 
 const [file, username, ...args] = process.argv.slice(2);
-if (!username || args.some((arg) => arg !== "--tokens"))
+if (!username || args.some((arg) => !["--tokens", "--feed"].includes(arg)))
   throw Error(
-    "Usage: node scripts/from-sqlite.js backup.sqlite3 USERNAME [--tokens]",
+    "Usage: node scripts/from-sqlite.js backup.sqlite3 USERNAME [--tokens] [--feed]",
   );
 const source = new DatabaseSync(file, { readOnly: true });
 const user = source
@@ -40,7 +40,7 @@ const quote = (v) => {
     throw Error("Unexpected value, conversion stopped");
   return "'" + v.replaceAll("'", "''") + "'";
 };
-const date = (s) => new Date(s.replace(" ", "T") + "Z").toISOString();
+const date = (s) => timestamp(s.replace(" ", "T") + "Z");
 // The first statement deliberately violates the owner constraint for non-empty destinations.
 const sql = [
   `INSERT INTO owner(id,username,salt,verifier,feed_key) SELECT 0,'','','','' WHERE NOT EXISTS(SELECT 1 FROM owner) OR EXISTS(SELECT 1 FROM bookmarks) OR EXISTS(SELECT 1 FROM tags) OR EXISTS(SELECT 1 FROM bundles) OR EXISTS(SELECT 1 FROM tokens);`,
@@ -136,12 +136,21 @@ for (const b of bundles)
   );
 if (args.includes("--tokens"))
   for (const t of read("SELECT * FROM bookmarks_apitoken WHERE user_id=?")) {
-    insert("tokens", "name,created,digest", [
+    insert("tokens", "id,name,created,digest", [
+      t.id,
       t.name,
       date(t.created),
       createHash("sha256").update(t.key).digest("hex"),
     ]);
   }
+if (args.includes("--feed")) {
+  const [feed] = read("SELECT key FROM bookmarks_feedtoken WHERE user_id=?");
+  if (feed) {
+    if (!/^[a-f0-9]{40}$/.test(feed.key))
+      throw Error("Unexpected Linkding feed key format");
+    sql.push("UPDATE owner SET feed_key=" + quote(feed.key) + " WHERE id=1;");
+  }
+}
 const update =
   "UPDATE owner SET profile=" + quote(JSON.stringify(prefs)) + " WHERE id=1;";
 if (Buffer.byteLength(update) > 99000)
