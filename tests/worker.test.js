@@ -1,0 +1,282 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { build } from "esbuild";
+import { parseBookmarks } from "../src/netscape.js";
+import { webURL } from "../src/web.js";
+const token = randomBytes(20).toString("hex");
+const hash = (s) => createHash("sha256").update(s).digest("hex");
+const origin = "https://test.invalid";
+let mf, db;
+before(async () => {
+  const { outputFiles } = await build({
+    entryPoints: ["src/index.js"],
+    bundle: true,
+    write: false,
+    format: "esm",
+  });
+  mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      script: outputFiles[0].text,
+      d1Databases: ["DB"],
+      compatibilityDate: "2026-06-01",
+    }),
+  );
+  db = await mf.getD1Database("DB");
+  await db.exec(
+    readFileSync("migrations/0001.sql", "utf8")
+      .replace(/\n/g, " ")
+      .replaceAll(";", ";\n"),
+  );
+  await db
+    .prepare(
+      "INSERT INTO owner(id,username,salt,verifier,feed_key) VALUES(1,'test','salt','verifier',?)",
+    )
+    .bind("a".repeat(48))
+    .run();
+  await db
+    .prepare("INSERT INTO tokens(digest,name,created) VALUES(?,'test','2020')")
+    .bind(hash(token))
+    .run();
+  await db
+    .prepare("INSERT INTO sessions VALUES(?,unixepoch()+60)")
+    .bind(hash("b".repeat(64)))
+    .run();
+});
+after(async () => mf?.dispose());
+const request = (path, opts) =>
+  mf.dispatchFetch(origin + path, { redirect: "manual", ...opts });
+const cookie = "ld_session=" + "b".repeat(64);
+async function api(path, method = "GET", body, status = 200, scheme = "Token") {
+  const res = await request("/api/" + path, {
+    method,
+    headers: {
+      Authorization: scheme + " " + token,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  assert.equal(res.status, status, path + ": " + text.slice(0, 200));
+  return text && JSON.parse(text);
+}
+const post = async (path, body) => {
+  const r = new Response(body);
+  return request(path, {
+    method: "POST",
+    headers: { cookie, origin, "Content-Type": r.headers.get("Content-Type") },
+    body: await r.arrayBuffer(),
+  });
+};
+test("private by default, rejects wrong token and cross-site form posts", async () => {
+  assert.equal((await request("/api/bookmarks/")).status, 401);
+  assert.equal(
+    (
+      await request("/api/bookmarks/", {
+        headers: { Authorization: "Token wrong", cookie },
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await request("/settings/update", {
+        method: "POST",
+        headers: { origin: "https://external.invalid", cookie },
+      })
+    ).status,
+    403,
+  );
+  assert.equal((await request("/settings/export")).status, 303);
+  assert.equal((await request("/api/bookmarks/shared/")).status, 200);
+  assert.equal(
+    (await api("user/profile/", "GET", undefined, 200, "Bearer")).theme,
+    "auto",
+  );
+  for (const url of [
+    "http://127.0.0.1/",
+    "https://[::1]/",
+    "file:///x",
+    "http://localhost/",
+    "http://a.local/",
+    "http://foo.example:3000/",
+  ])
+    assert.equal(webURL(url), null);
+});
+test("upstream HTML round trip, sharing opt-in, dates, Unicode, archived and idempotence", async () => {
+  const html = readFileSync("tests/fixtures/linkding-1.47.html", "utf8");
+  assert.equal(parseBookmarks(html)[0].shared, false);
+  const form = new FormData();
+  form.set("import_file", new File([html], "bookmarks.html"));
+  form.set("map_private_flag", "on");
+  for (let i = 0; i < 2; i++)
+    assert.equal((await post("/settings/import", form)).status, 303);
+  const items = await api("bookmarks/archived/");
+  assert.equal(items.count, 1);
+  const b = items.results[0];
+  assert.equal(b.title, "Tea & <Coffee>");
+  assert.equal(b.notes, "**Hello** 📝");
+  assert.equal(b.description, "First line\nSecond line");
+  assert.equal(b.shared, true);
+  assert.deepEqual(b.tag_names, ["India"]);
+  assert.equal(b.date_added, "2020-01-01T01:02:03.000Z");
+  assert.equal(
+    (await (await request("/api/bookmarks/shared/")).json()).count,
+    0,
+  );
+  const exported = await request("/settings/export", { headers: { cookie } });
+  assert.deepEqual(
+    parseBookmarks(await exported.text(), true),
+    parseBookmarks(html, true),
+  );
+});
+test("normalized URL, query grammar, flags, pagination and patch validation", async () => {
+  const path = "bookmarks/?disable_scraping";
+  const data = {
+    url: "https://EXAMPLE.invalid/path/?z=2&a=1",
+    title: "hello",
+    tag_names: ["Red", "red", "Two words"],
+    unread: true,
+  };
+  const b = await api(path, "POST", data, 201);
+  assert.deepEqual(b.tag_names, ["Red", "Two-words"]);
+  const same = await api(
+    path,
+    "POST",
+    { ...data, url: "https://example.invalid/path?a=1&z=2" },
+    201,
+  );
+  assert.equal(b.id, same.id);
+  await api(path, "POST", { url: "https://example.invalid/2" }, 201);
+  const page = await api("bookmarks/?limit=1");
+  assert.equal(page.count, 2);
+  assert.equal(new URL(page.next).searchParams.get("offset"), "1");
+  const query = encodeURIComponent('(#red or #green) and !unread NOT "bye"');
+  assert.equal((await api("bookmarks/?q=" + query)).count, 1);
+  await api(
+    "bookmarks/" + b.id + "/",
+    "PATCH",
+    { url: "https://example.invalid/2" },
+    400,
+  );
+  await api(
+    "bookmarks/" + b.id + "/",
+    "PATCH",
+    { url: "javascript:alert(1)" },
+    400,
+  );
+  const updated = await api("bookmarks/" + b.id + "/", "PATCH", {
+    notes: "<script>untrusted</script>",
+  });
+  assert.equal(updated.title, "hello");
+  assert.deepEqual(updated.tag_names, b.tag_names);
+  const doc = await (
+    await request("/bookmarks?q=%23Red", { headers: { cookie } })
+  ).text();
+  assert.ok(doc.includes("&lt;script&gt;untrusted"));
+  assert.ok(!doc.includes("<script>untrusted"));
+  await api("bookmarks/" + b.id + "/archive/", "POST", undefined, 204);
+  assert.equal((await api("bookmarks/archived/?unread=yes")).count, 2);
+  await api("bookmarks/" + b.id + "/unarchive/", "POST", undefined, 204);
+});
+test("public sharing limited to flagged bookmarks and feed keys read only", async () => {
+  const response = await post(
+    "/settings/update",
+    new URLSearchParams({
+      enable_sharing: "on",
+      enable_public_sharing: "on",
+      theme: "dark",
+    }),
+  );
+  assert.equal(response.status, 303);
+  const data = await (await request("/api/bookmarks/shared/")).json();
+  assert.equal(data.count, 1);
+  assert.ok(data.results.every((b) => b.shared));
+  const page = await (await request("/bookmarks/shared")).text();
+  assert.ok(!page.includes("hello"));
+  assert.equal((await request("/bookmarks/shared?details=2")).status, 404);
+  assert.equal(
+    (await request("/feeds/" + "a".repeat(48) + "/all")).status,
+    200,
+  );
+  assert.equal(
+    (await request("/feeds/" + "c".repeat(48) + "/all")).status,
+    404,
+  );
+});
+test("atomic bulk tag changes, saved filters, and detached file access", async () => {
+  const body = new URLSearchParams({
+    bulk_execute: "",
+    bulk_action: "bulk_tag",
+    bulk_select_across: "on",
+    bulk_tag_string: "combined",
+  });
+  assert.equal((await post("/bookmarks/action", body)).status, 303);
+  const bundle = await api(
+    "bundles/",
+    "POST",
+    { name: "example", all_tags: "combined", excluded_tags: "red" },
+    201,
+  );
+  const result = await api("bookmarks/?bundle=" + bundle.id);
+  assert.equal(result.count, 1);
+  const b = result.results[0];
+  const file = new FormData();
+  file.set(
+    "file",
+    new File(["<script>alert(1)</script>"], "file.html", { type: "text/html" }),
+  );
+  file.set("url", b.url);
+  assert.equal((await post("/api/bookmarks/singlefile/", file)).status, 201);
+  const asset = (await api("bookmarks/" + b.id + "/assets/")).results[0];
+  const res = await request("/assets/" + asset.id, { headers: { cookie } });
+  assert.match(res.headers.get("Content-Security-Policy"), /sandbox/);
+  await api("bookmarks/" + b.id + "/", "DELETE", undefined, 204);
+  assert.equal(
+    (await request("/assets/" + asset.id, { headers: { cookie } })).status,
+    404,
+  );
+});
+
+test("health contract and mixed-validity import report", async () => {
+  assert.deepEqual(await (await request("/health")).json(), {
+    version: "1.47.0",
+    status: "healthy",
+  });
+  const body = JSON.stringify([
+    { url: "https://example.invalid/safe", title: "Keep me" },
+    { url: "javascript:alert(1)" },
+  ]);
+  const response = await request("/settings/import", {
+    method: "POST",
+    headers: { cookie, origin, "Content-Type": "application/json" },
+    body,
+  });
+  const { count, failed } = await response.json();
+  assert.equal(count, 1);
+  assert.equal(failed[0].index, 1);
+  assert.equal((await api("bookmarks/?q=Keep")).count, 1);
+});
+test("revoked tokens and logged-out sessions cannot read the library", async () => {
+  const tokenId = (
+    await db.prepare("SELECT id FROM tokens WHERE name='test'").first()
+  ).id;
+  assert.equal(
+    (
+      await post(
+        "/settings/integrations/delete-api-token",
+        new URLSearchParams({ token_id: String(tokenId) }),
+      )
+    ).status,
+    200,
+  );
+  await api("user/profile/", "GET", undefined, 401);
+  assert.equal((await post("/logout/", new URLSearchParams())).status, 303);
+  assert.equal(
+    (await request("/api/bookmarks/", { headers: { cookie } })).status,
+    401,
+  );
+});

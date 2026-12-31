@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "linkding-cf",
+  "main": "src/index.js",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": { "directory": "./dist", "html_handling": "none" },
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "linkding-cf",
+    "database_id": "f3827878-27f7-4e61-9c3e-6255b2c02928"
+  }]
+}

@@ -1,0 +1,111 @@
+{% load static %}
+{% load shared %}
+<!DOCTYPE html>
+<html lang="en" class="reader-mode">
+  <head>
+    <meta charset="UTF-8">
+    <title>Reader view</title>
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1.0, minimal-ui">
+    {# Include specific theme variant based on user profile setting #}
+    {% if request.user_profile.theme == "light" %}
+      <link href="{% static 'theme-light.css' %}?v={{ app_version }}"
+            rel="stylesheet" />
+      <meta name="theme-color" content="#5856e0">
+    {% elif request.user_profile.theme == "dark" %}
+      <link href="{% static 'theme-dark.css' %}?v={{ app_version }}"
+            rel="stylesheet" />
+      <meta name="theme-color" content="#161822">
+    {% else %}
+      {# Use auto theme as fallback #}
+      <link href="{% static 'theme-dark.css' %}?v={{ app_version }}"
+            rel="stylesheet"
+            media="(prefers-color-scheme: dark)" />
+      <link href="{% static 'theme-light.css' %}?v={{ app_version }}"
+            rel="stylesheet"
+            media="(prefers-color-scheme: light)" />
+      <meta name="theme-color"
+            media="(prefers-color-scheme: dark)"
+            content="#161822">
+      <meta name="theme-color"
+            media="(prefers-color-scheme: light)"
+            content="#5856e0">
+    {% endif %}
+    {# The page is sandboxed, so requests to the custom CSS view would not include credentials. Embed the CSS as data URL instead. #}
+    {% if request.user_profile.custom_css %}
+      <link href="/custom_css"
+            rel="stylesheet" />
+    {% endif %}
+  </head>
+  <body>
+    <div id="content" class="container">Loading article…</div>
+    <script src="/static/vendor/purify.min.js"></script>
+    <script src="{% static 'vendor/Readability.js' %}"
+            type="application/javascript"></script>
+    <script type="application/javascript">
+      function estimateReadingTime(charCount, wordsPerMinute) {
+        const avgWordLength = 5;
+        const totalWords = charCount / avgWordLength;
+        return Math.ceil(totalWords / wordsPerMinute);
+      }
+
+      function postProcess(articleContent) {
+        articleContent.querySelectorAll('table').forEach(table => {
+          table.classList.add('table');
+        });
+      }
+
+      async function makeReadable() {
+        const content = document.getElementById('content');
+        const response = await fetch(location.pathname.replace(/\/read$/, ""));
+        if (!response.ok) throw Error("Snapshot unavailable");
+        const contentHtml = DOMPurify.sanitize(await response.text(), {
+          WHOLE_DOCUMENT: true, USE_PROFILES: {html:true}, FORBID_TAGS: ["style", "form"], FORBID_ATTR: ["style"]
+        });
+        const dom = new DOMParser().parseFromString(contentHtml, 'text/html');
+        const article = new Readability(dom).parse();
+
+        article.title ||= "Reader view";
+        document.title = article.title;
+
+        const container = document.createElement('div');
+        container.classList.add('container');
+
+        const articleTitle = document.createElement('h1');
+        articleTitle.textContent = article.title;
+        container.append(articleTitle);
+
+        const byline = [article.byline, article.siteName].filter(Boolean);
+        if (byline.length > 0) {
+          const articleByline = document.createElement('p');
+          articleByline.textContent = byline.join(' | ');
+          articleByline.classList.add('byline');
+          container.append(articleByline);
+        }
+
+        if (article.length) {
+          const minTime = estimateReadingTime(article.length, 225);
+          const maxTime = estimateReadingTime(article.length, 175);
+
+          const articleReadingTime = document.createElement('p');
+          articleReadingTime.textContent = `${minTime}-${maxTime} minutes`;
+          articleReadingTime.classList.add('reading-time');
+          container.append(articleReadingTime);
+        }
+
+        const divider = document.createElement('hr');
+        container.append(divider);
+
+        const articleContent = document.createElement('div');
+        articleContent.innerHTML = DOMPurify.sanitize(article.content);
+        postProcess(articleContent);
+        container.append(articleContent);
+
+        content.replaceWith(container);
+      }
+      makeReadable().catch(() => {
+        document.getElementById('content').textContent = "Could not extract an article from this snapshot.";
+      });
+    </script>
+  </body>
+</html>

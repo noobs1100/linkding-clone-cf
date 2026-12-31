@@ -1,0 +1,26 @@
+{
+  "name": "linkding-clone-cf",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.js",
+    "dev": "node scripts/build.js && wrangler dev --local",
+    "deploy": "node scripts/build.js && wrangler deploy",
+    "test": "node scripts/build.js && node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "@floating-ui/dom": "^1.8.1",
+    "@hotwired/turbo": "^8.0.23",
+    "dompurify": "^3.5.3",
+    "htmlparser2": "^12.0.0",
+    "lit": "^3.3.3",
+    "markdown-it": "^15.3.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "miniflare": "5.20261217.1",
+    "playwright": "^1.66.1",
+    "prettier": "^3.10.3",
+    "wrangler": "^4.177.0"
+  }
+}
